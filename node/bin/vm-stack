@@ -76,6 +76,7 @@ if [[ "${RIG_LAUNCH:-compose}" == orchestrator ]]; then
     [[ -n "$tok" ]] || die "cannot obtain an ECR token (reg_token / $AUTH_DIR/docker-config.json)"
     # Warm-flip hygiene: the legacy projects hold the published ports.
     vm-ssh "$GUEST_SUDO sh -c 'for p in compose obs-rig secrets-rig; do docker compose -p \$p down --remove-orphans >/dev/null 2>&1 || true; done'" || true
+    env_res="$(vm-ssh "sed -n 's/^env_resolvers=//p' /etc/corewaf-bootstrap" </dev/null 2>/dev/null || true)"
     rc=0
     while IFS= read -r svc; do
         [[ -z "$svc" || "$svc" == \#* ]] && continue
@@ -98,6 +99,9 @@ if [[ "${RIG_LAUNCH:-compose}" == orchestrator ]]; then
                 || { rc=$?; log "dns-seed volume fill failed (rc=$rc)"; break; }
         fi
         cmd="$GUEST_SUDO docker run --rm"
+        # system resolvers (env_resolvers), not the unit DNS the daemon defaults
+        # containers to under RIG_DNS_SPLIT — the orchestrator must work before coredns
+        for r in $(echo "$env_res" | tr ',' ' '); do cmd+=" --dns $r"; done
         cmd+=" -v /var/run/docker.sock:/var/run/docker.sock"
         cmd+=" -v /etc/corewaf-bootstrap:/etc/bootstrap:ro"
         cmd+=" -v $vol:/svc"

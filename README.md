@@ -328,6 +328,14 @@ scripts/publish-deployment.sh                corewaf-system-loader.service (syst
   on the rig host (`deployment_registry`, plain HTTP).
   `scripts/publish-deployment.sh` is the rig's stand-in for CI/CD
   publishing; `rig-qemu up` runs it.
+- **Resolvers: two roles** (`RIG_DNS_SPLIT`, on by default for this path).
+  The host keeps only the **system resolver** (`env_resolvers` in the
+  bootstrap: the registry and the outside world) plus its static hosts
+  entries, at every boot. Service containers get the **unit DNS**, the rig
+  coredns on dns-1/dns-2, from `/etc/docker/daemon.json`. The loader and its
+  orchestrator containers are pinned to the system resolver with `--dns`.
+  There is no finalize swap, so a warm reboot cannot leave a host unable to
+  reach ECR before coredns is up.
 - **Bundles:** every service declares its bundle volume
   (`service.artifact.volume`), and compose mounts rendered files from it
   through `volume.subpath`. The same compose files serve the `orchestrator`
