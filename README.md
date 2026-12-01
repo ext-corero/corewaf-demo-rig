@@ -301,6 +301,61 @@ the legacy compose path until the flip).
   `compose up` (attestation turns on). Step 3: discovery/loader; the roles
   files and the ssh loop retire.
 
+## System Loader launch path (`RIG_LAUNCH=loader`, model 3)
+
+The production boot path: each infra VM runs the **System Loader**
+(`waf/system-loader`), installed by Ignition and started by systemd at boot.
+It discovers the host's labels and deploys their bundles through the
+orchestrator's attested `run`. Nothing is pushed into the guests per
+service, and the roles files and the ssh stack loop are not used.
+
+```
+rig host                                     each infra VM (Flatcar)
+────────                                     ───────────────────────
+scripts/publish-deployment.sh                corewaf-system-loader.service (systemd)
+  └─ local registry 192.168.150.1:5055        ├─ zone artifact → "CNAMEs: dns,vmsecd" for dns-1
+      <deployment_ns>/<svc>:current           ├─ package inspect <svc>:current → bundle volume
+      <deployment_ns>/zone-rig.internal-seed  └─ orchestrator run --artifact-ref (pull, attest,
+                                                  render, compose up)    images: ECR
+```
+
+- **Discovery: `LOADER_DISCOVERY=zone`.** The rig has no external DNS
+  zone, and the internal coredns is itself a service on dns-1/dns-2, so the
+  loader reads `seed/rig.internal.zone` as published. That file now carries
+  the host TXT `CNAMEs:` records, mirroring `services/roles/*`.
+- **Registries: two planes.** Images stay on ECR (`oci_registry`).
+  Deployment artifacts (bundles and the zone) live on a local `registry:2`
+  on the rig host (`deployment_registry`, plain HTTP).
+  `scripts/publish-deployment.sh` is the rig's stand-in for CI/CD
+  publishing; `rig-qemu up` runs it.
+- **Bundles:** every service declares its bundle volume
+  (`service.artifact.volume`), and compose mounts rendered files from it
+  through `volume.subpath`. The same compose files serve the `orchestrator`
+  path, where `vm-stack` stages the service directory into that volume.
+
+Run it (the loader and orchestrator images come from the
+`feat/system-loader-v0` / `feature/system-loader-v0` branches, built on
+this host):
+
+```sh
+docker build -t corewaf/orchestrator:loader-dev ../orchestrator
+docker build --build-arg ORCHESTRATOR_IMAGE=corewaf/orchestrator:loader-dev \
+  -t corewaf/system-loader:loader-dev ../waf/system-loader
+RIG_LAUNCH=loader qemu/rig-qemu up
+RIG_JUICE=0 qemu/rig-qemu verify
+```
+
+VMs first provisioned under another launch path need a reprovision, because
+Ignition only runs on first boot: `qemu/rig-qemu ssh <node> 'sudo /reprovision'`,
+then restart the VM. Day-2 operations:
+
+```sh
+scripts/publish-deployment.sh                                   # after editing a service or the zone
+qemu/rig-qemu ssh app-1 'sudo systemctl reload corewaf-system-loader'   # reconcile now
+qemu/rig-qemu ssh app-1 'sudo journalctl -u corewaf-system-loader -f'   # follow it
+qemu/rig-qemu stack app-1        # rig plumbing: reload images, refresh the ECR token, restart + wait
+```
+
 ## Roadmap — the three demo tracks
 
 Now that the rig runs the production OS/provisioning stack on all three models, the

@@ -108,8 +108,11 @@ root_ca_cert=/opt/rig-ca/root_ca.crt
 dns_upstream=${RIG_DNS_UPSTREAM:-8.8.8.8}
 # deployment plane: artifacts assembled BY/FOR this deployment (env assets;
 # service bundles at Step 2) home here — sibling of system_ns (code images)
-deployment_ns=io.corewaf.ghcr/deployments/rig-demo
-release=0.0.1
+deployment_ns=${RIG_DEPLOYMENT_NS:-io.corewaf.ghcr/deployments/rig-demo}
+# deployment-plane registry (bundles, the zone artifact): defaults to the image
+# registry; RIG_LAUNCH=loader points it at the rig host's local registry
+deployment_registry=${RIG_DEPLOYMENT_REGISTRY:-$(reg_host)}
+release=${RIG_RELEASE:-0.0.1}
 # caps convenience keys, written VERBATIM by this generator (the orchestrator
 # defines/renames nothing in code — the bootstrap file is the truth)
 CS_DOMAIN=$RIG_DOMAIN
@@ -208,6 +211,28 @@ $(printf '%s\n' "$bootstrap" | ind 10)
         inline: |
 $(printf '%s\n' "$auth_json" | ind 10)
 EOF
+if [[ "${RIG_LAUNCH:-compose}" == loader ]]; then
+# System Loader settings (waf/system-loader deploy contract). The registry
+# password is the 12h ECR token for the orchestrator's image pulls — rig
+# plumbing (prod authenticates by VM identity); vm-stack refreshes it.
+loader_tok="$(jq -r --arg h "$(reg_host)" '.auths[$h].auth // empty' <<<"$auth_json" 2>/dev/null | base64 -d 2>/dev/null | cut -d: -f2-)"
+loader_env="SYSTEM_LOADER_IMAGE=${RIG_LOADER_IMAGE:-corewaf/system-loader:loader-dev}
+ORCHESTRATOR_IMAGE=${RIG_LOADER_ORCHESTRATOR_IMAGE:-corewaf/orchestrator:loader-dev}
+LOADER_ZONE=$RIG_DOMAIN
+LOADER_DISCOVERY=${RIG_LOADER_DISCOVERY:-zone}
+LOADER_BOOTSTRAP_HOST_PATH=/etc/corewaf-bootstrap
+LOADER_PLAIN_HTTP=${RIG_DEPLOYMENT_PLAIN_HTTP:-true}
+COREWAF_REGISTRY=$(reg_host)
+COREWAF_REGISTRY_USERNAME=AWS
+COREWAF_REGISTRY_PASSWORD=$loader_tok"
+cat <<EOF
+    - path: /etc/default/corewaf
+      mode: 0600
+      contents:
+        inline: |
+$(printf '%s\n' "$loader_env" | ind 10)
+EOF
+fi
 if [[ -n "$aws_creds" ]]; then
 cat <<EOF
     - path: /root/.aws/credentials
@@ -275,6 +300,35 @@ cat <<EOF
         Where=$WSMOUNT
         Type=9p
         Options=$P9,ro
+        [Install]
+        WantedBy=multi-user.target
+EOF
+fi
+if [[ "${RIG_LAUNCH:-compose}" == loader ]]; then
+cat <<EOF
+    # System Loader (RIG_LAUNCH=loader): started by systemd at boot, as in
+    # production. Rig variant of waf/system-loader/systemd/corewaf-system-loader.service:
+    # the rig bootstrap lives at /etc/corewaf-bootstrap and there is no host
+    # Caddy unit (caddy-edge is a service), so no caddy network dependency.
+    - name: corewaf-system-loader.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=CoreWAF system loader (host package + DNS-driven service bundles)
+        After=docker.service network-online.target
+        Requires=docker.service
+        Wants=network-online.target
+        [Service]
+        Type=exec
+        Restart=always
+        RestartSec=10s
+        TimeoutStopSec=30s
+        EnvironmentFile=/etc/default/corewaf
+        ExecStartPre=-/usr/bin/docker rm -f corewaf-system-loader
+        ExecStartPre=/usr/bin/mkdir -p /var/lib/corewaf/loader
+        ExecStart=/usr/bin/docker run --rm --name corewaf-system-loader --log-driver=journald --hostname %H --env-file /etc/default/corewaf -v /var/run/docker.sock:/var/run/docker.sock -v /etc/corewaf-bootstrap:/etc/bootstrap:ro -v /var/lib/corewaf/loader:/var/lib/corewaf/loader \${SYSTEM_LOADER_IMAGE}
+        ExecStop=/usr/bin/docker stop corewaf-system-loader
+        ExecReload=/usr/bin/docker kill -s HUP corewaf-system-loader
         [Install]
         WantedBy=multi-user.target
 EOF

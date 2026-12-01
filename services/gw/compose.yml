@@ -16,6 +16,8 @@ networks:
         - subnet: 172.31.40.0/24
 
 volumes:
+  gw-bundle:
+    external: true   # the service bundle (artifact.volume): bound by the loader (run) or filled by vm-stack (compose up)
   gw-local-secrets:     # WG server keypair + per-kit ZTKs (gateway is sole writer)
   gw-runtime-state:
   gw-wg-state:
@@ -147,7 +149,11 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /opt/shared-secrets/tunnel-gw/root.crt:/etc/ssl/rigca/root.crt:ro
-      - /opt/rig-state/services/gw/config/Caddyfile.edge.fragment:/etc/caddy/Caddyfile.fragment:ro
+      - type: volume
+        source: gw-bundle
+        target: /etc/caddy/Caddyfile.fragment
+        read_only: true
+        volume: { subpath: config/Caddyfile.edge.fragment }
       - caddy-edge-data:/data
     networks:
       edge:

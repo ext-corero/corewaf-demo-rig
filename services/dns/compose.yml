@@ -10,6 +10,8 @@ networks:
     driver: bridge
 
 volumes:
+  dns-bundle:
+    external: true   # the service bundle (artifact.volume): bound by the loader (run) or filled by vm-stack (compose up)
   redis-data:
   bridge-state:   # cold-boot-persistent bridge identity (registration uuid)
   dns-seed:
@@ -44,7 +46,11 @@ services:
       - "${NODE_IP}:53:53/tcp"
     command: ["-conf", "/etc/coredns/Corefile"]
     volumes:
-      - /opt/rig-state/services/dns/config/Corefile:/etc/coredns/Corefile:ro
+      - type: volume
+        source: dns-bundle
+        target: /etc/coredns/Corefile
+        read_only: true
+        volume: { subpath: config/Corefile }
     labels:
       corewaf.io/managed: "true"
       corewaf.io/instance: "${NODE_NAME}"

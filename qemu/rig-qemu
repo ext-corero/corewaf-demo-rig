@@ -53,6 +53,14 @@ case "$cmd" in
     log "network mode: ${MODE:-nat} (nat = this host only; route = LAN-reachable, cloud-like — qemu/rig-qemu route-info)"
     log "rig-init (base image, CA, secrets, ssh, registry auth)"
     rig-init
+    if [[ "${RIG_LAUNCH:-compose}" == loader ]]; then
+        # System Loader path: deployment artifacts (bundles + zone) on the rig
+        # host's local registry; images stay on ECR. ignite.sh writes this into
+        # the bootstrap (deployment_registry) and installs the loader unit.
+        export RIG_DEPLOYMENT_REGISTRY="${RIG_DEPLOYMENT_REGISTRY:-192.168.150.1:5055}"
+        log "publishing deployment artifacts to $RIG_DEPLOYMENT_REGISTRY"
+        "$HERE/scripts/publish-deployment.sh"
+    fi
     for key in "${INFRA[@]}"; do launch "$key"; done
     log "waiting for the VMs (first boot can take ~10 min)"
     for n in app-1 dns-1 dns-2 gw-1 gw-2 obs-1; do
