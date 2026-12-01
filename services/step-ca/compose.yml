@@ -29,7 +29,7 @@ services:
         source: step-ca-bundle
         target: /init.sh
         read_only: true
-        volume: { subpath: config/stepca-init.sh }
+        volume: { subpath: config/stepca-init.sh, nocopy: true }
     entrypoint: ["/bin/sh", "/init.sh"]
     networks: [ app ]
 
@@ -78,6 +78,6 @@ services:
         source: step-ca-bundle
         target: /scripts/stepca-bootstrap.sh
         read_only: true
-        volume: { subpath: config/stepca-bootstrap.sh }
+        volume: { subpath: config/stepca-bootstrap.sh, nocopy: true }
     entrypoint: ["/bin/sh", "/scripts/stepca-bootstrap.sh"]
     networks: [ app ]

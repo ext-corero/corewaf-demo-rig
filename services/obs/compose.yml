@@ -32,7 +32,7 @@ services:
         source: obs-bundle
         target: /etc/loki/loki.yaml
         read_only: true
-        volume: { subpath: config/loki.yaml }
+        volume: { subpath: config/loki.yaml, nocopy: true }
       - loki-data:/loki
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://localhost:3100/ready || exit 1"]
@@ -55,7 +55,7 @@ services:
         source: obs-bundle
         target: /etc/mimir/mimir.yaml
         read_only: true
-        volume: { subpath: config/mimir.yaml }
+        volume: { subpath: config/mimir.yaml, nocopy: true }
       - mimir-data:/data
     # No healthcheck: distroless image (externally probeable at :9009/ready).
 
@@ -75,7 +75,7 @@ services:
         source: obs-bundle
         target: /etc/alertmanager/alertmanager.yml
         read_only: true
-        volume: { subpath: config/alertmanager.yml }
+        volume: { subpath: config/alertmanager.yml, nocopy: true }
       - alertmanager-data:/alertmanager
 
   grafana:
@@ -100,7 +100,7 @@ services:
         source: obs-bundle
         target: /etc/grafana/provisioning/datasources/datasources.yaml
         read_only: true
-        volume: { subpath: config/grafana/datasources.yaml }
+        volume: { subpath: config/grafana/datasources.yaml, nocopy: true }
       - grafana-data:/var/lib/grafana
 
   # caddy-obs — HTTPS/SNI front (certs via ACME from the app VM's step-ca).
@@ -128,6 +128,6 @@ services:
         source: obs-bundle
         target: /etc/caddy/Caddyfile.fragment
         read_only: true
-        volume: { subpath: config/Caddyfile.obs.fragment }
+        volume: { subpath: config/Caddyfile.obs.fragment, nocopy: true }
       - caddy-obs-data:/data
     networks: [ obs ]

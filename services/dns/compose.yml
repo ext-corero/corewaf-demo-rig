@@ -50,7 +50,7 @@ services:
         source: dns-bundle
         target: /etc/coredns/Corefile
         read_only: true
-        volume: { subpath: config/Corefile }
+        volume: { subpath: config/Corefile, nocopy: true }
     labels:
       corewaf.io/managed: "true"
       corewaf.io/instance: "${NODE_NAME}"

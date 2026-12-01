@@ -1,0 +1,2 @@
+services:
+  waf-gui: { image: corewaf/waf-gui:dev-sd, pull_policy: never }
