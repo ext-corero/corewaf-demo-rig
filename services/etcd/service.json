@@ -4,7 +4,28 @@
   "service": {
     "name": "etcd",
     "description": "Platform KV store (app node).",
-    "docker": { "projectName": "etcd", "networks": [ { "app-rig": "bridge" } ] },
-    "variables": { "IMAGE_ETCD": "gcr.io/etcd-development/etcd:v3.5.13" }
+    "artifact": {
+      "volume": "etcd-bundle"
+    },
+    "docker": {
+      "projectName": "etcd",
+      "networks": [
+        {
+          "app-rig": "bridge"
+        }
+      ],
+      "volumes": [
+        {
+          "etcd-bundle": "keep"
+        }
+      ]
+    },
+    "files": [
+      "service.json",
+      "compose.yml"
+    ],
+    "variables": {
+      "IMAGE_ETCD": "gcr.io/etcd-development/etcd:v3.5.13"
+    }
   }
 }

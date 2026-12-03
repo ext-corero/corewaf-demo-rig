@@ -1,0 +1,3 @@
+services:
+  wg-keypair-gen: { image: corewaf/tunnel-gateway:dev-fix, pull_policy: never }
+  tunnel-gateway: { image: corewaf/tunnel-gateway:dev-fix, pull_policy: never }

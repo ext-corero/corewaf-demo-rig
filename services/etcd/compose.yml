@@ -1,6 +1,10 @@
-# demo rig — etcd (app node). Ported from compose/app.yml for the orchestrator
-# launch path (RIG_LAUNCH=orchestrator): image pin + network come from
-# service.json; env from /etc/bootstrap via the orchestrator.
+# etcd — single-member platform KV store. Environment-driven: the member's
+# identity comes from the host's bootstrap (NODE_NAME, FQDN — per-host keys
+# written by the generator: ignite.sh on the rig, Terraform's template on AWS),
+# so the same bundle serves any host. Clients on other hosts use
+# http://<host FQDN>:2379 (published); same-host clients keep http://etcd:2379
+# through the network alias. Cluster growth (etcd-2/3 from the SRV records
+# Terraform publishes) is a later step.
 x-logging: &x-default-logging
   driver: "json-file"
   options: { max-size: "10m", max-file: "3" }
@@ -20,21 +24,26 @@ services:
     hostname: etcd
     logging: *x-default-logging
     restart: unless-stopped
+    ports:
+      - "2379:2379"   # clients on other hosts: http://${FQDN}:2379
+      - "2380:2380"   # peers (cluster growth)
     command:
       - /usr/local/bin/etcd
-      - --name=etcd
+      - --name=${NODE_NAME}
       - --data-dir=/etcd-data
       - --listen-client-urls=http://0.0.0.0:2379
-      - --advertise-client-urls=http://etcd:2379
+      - --advertise-client-urls=http://${FQDN}:2379
       - --listen-peer-urls=http://0.0.0.0:2380
-      - --initial-advertise-peer-urls=http://etcd:2380
-      - --initial-cluster=etcd=http://etcd:2380
+      - --initial-advertise-peer-urls=http://${FQDN}:2380
+      - --initial-cluster=${NODE_NAME}=http://${FQDN}:2380
       - --initial-cluster-state=new
       - --initial-cluster-token=etcd-cluster
       - --auto-compaction-retention=1
       - --log-level=info
     volumes: [ "etcd-data:/etcd-data" ]
-    networks: [ app ]
+    networks:
+      app:
+        aliases: [ etcd ]   # same-host clients: http://etcd:2379
     healthcheck:
       test: ["CMD", "etcdctl", "endpoint", "health"]
       interval: 10s

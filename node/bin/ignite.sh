@@ -56,7 +56,18 @@ jq -n \
 # ---- rig overlay Butane -----------------------------------------------------------
 # DNS=/Domains= MUST live in [Network]; [Route] sections come after (networkd
 # silently ignores DNS keys placed inside [Route] — cost us a debugging session).
-DNSLINES=""; for ns in $RIG_RESOLVERS ${RIG_BOOTSTRAP_RESOLVER:-}; do DNSLINES+="          DNS=$ns"$'\n'; done
+# Resolver split (RIG_DNS_SPLIT, default on for RIG_LAUNCH=loader): the HOST
+# keeps only the system resolver (env_resolvers — the registry and the outside
+# world, at every boot) and the static hosts entries; service CONTAINERS get the
+# rig DNS plane (coredns) from /etc/docker/daemon.json. No finalize swap, so a
+# warm reboot can never strand the host without a resolver. Off = the legacy
+# two-phase swap below.
+DNS_SPLIT="${RIG_DNS_SPLIT:-}"
+[[ -z "$DNS_SPLIT" && "${RIG_LAUNCH:-compose}" == loader ]] && DNS_SPLIT=1
+[[ "$DNS_SPLIT" == 1 || "$DNS_SPLIT" == true ]] && DNS_SPLIT=1 || DNS_SPLIT=0
+if [[ "$DNS_SPLIT" == 1 ]]; then host_resolvers="${RIG_BOOTSTRAP_RESOLVER:-}"
+else host_resolvers="$RIG_RESOLVERS ${RIG_BOOTSTRAP_RESOLVER:-}"; fi
+DNSLINES=""; for ns in $host_resolvers; do DNSLINES+="          DNS=$ns"$'\n'; done
 if [[ "$NET_MODE" == bridge ]]; then
     NETBLOCK="          [Network]
           Address=$NODE_IP/24
@@ -102,14 +113,19 @@ acme_url=https://$RIG_APP_FQDN:9000/acme/acme/directory
 platform_api_url=http://$RIG_APP_FQDN:8080
 stepca_url=https://$RIG_APP_FQDN:9000
 dns_resolvers=$(echo $RIG_RESOLVERS | tr ' ' ',')
+# system resolvers: the outside world for the host + the System Loader (registry)
+env_resolvers=${RIG_BOOTSTRAP_RESOLVER:-}
 operator_cidrs=$RIG_NET_CIDR
 # root CA cert PATH (guest-visible); a service manifest variable root_ca_cert overrides
 root_ca_cert=/opt/rig-ca/root_ca.crt
 dns_upstream=${RIG_DNS_UPSTREAM:-8.8.8.8}
 # deployment plane: artifacts assembled BY/FOR this deployment (env assets;
 # service bundles at Step 2) home here — sibling of system_ns (code images)
-deployment_ns=io.corewaf.ghcr/deployments/rig-demo
-release=0.0.1
+deployment_ns=${RIG_DEPLOYMENT_NS:-io.corewaf.ghcr/deployments/rig-demo}
+# deployment-plane registry (bundles, the zone artifact): defaults to the image
+# registry; RIG_LAUNCH=loader points it at the rig host's local registry
+deployment_registry=${RIG_DEPLOYMENT_REGISTRY:-$(reg_host)}
+release=${RIG_RELEASE:-0.0.1}
 # caps convenience keys, written VERBATIM by this generator (the orchestrator
 # defines/renames nothing in code — the bootstrap file is the truth)
 CS_DOMAIN=$RIG_DOMAIN
@@ -162,6 +178,41 @@ networkctl reload
 SCRIPT
 )"
 
+if [[ "$DNS_SPLIT" == 1 ]]; then
+    daemon_dns="$(printf '"%s",' $RIG_RESOLVERS)"; daemon_dns="[${daemon_dns%,}]"
+    FILES_DNS="    # unit DNS: containers resolve through Docker's embedded DNS -> the rig DNS plane
+    - path: /etc/docker/daemon.json
+      mode: 0644
+      contents:
+        inline: |
+          {\"dns\": $daemon_dns}
+"
+    UNITS_DNS=""
+else
+    FILES_DNS="    - path: /etc/rig-dns-finalize.sh
+      mode: 0755
+      contents:
+        inline: |
+$(printf '%s\n' "$FINALIZE" | ind 10)
+"
+    UNITS_DNS="$(cat <<'UNITEOF'
+    - name: rig-dns-finalize.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Pin .internal to the rig DNS plane once it answers; drop the boot resolver
+        After=network-online.target
+        Wants=network-online.target
+        [Service]
+        Type=oneshot
+        RemainAfterExit=true
+        ExecStart=/usr/bin/bash /etc/rig-dns-finalize.sh
+        [Install]
+        WantedBy=multi-user.target
+UNITEOF
+)
+"
+fi
 {
 cat <<EOF
 variant: flatcar
@@ -186,12 +237,7 @@ storage:
           MTUBytes=${MTU:-1500}
 
 $NETBLOCK
-    - path: /etc/rig-dns-finalize.sh
-      mode: 0755
-      contents:
-        inline: |
-$(printf '%s\n' "$FINALIZE" | ind 10)
-    - path: /etc/corewaf-bootstrap
+$FILES_DNS    - path: /etc/corewaf-bootstrap
       mode: 0644
       contents:
         inline: |
@@ -208,6 +254,28 @@ $(printf '%s\n' "$bootstrap" | ind 10)
         inline: |
 $(printf '%s\n' "$auth_json" | ind 10)
 EOF
+if [[ "${RIG_LAUNCH:-compose}" == loader ]]; then
+# System Loader settings (waf/system-loader deploy contract). The registry
+# password is the 12h ECR token for the orchestrator's image pulls — rig
+# plumbing (prod authenticates by VM identity); vm-stack refreshes it.
+loader_tok="$(jq -r --arg h "$(reg_host)" '.auths[$h].auth // empty' <<<"$auth_json" 2>/dev/null | base64 -d 2>/dev/null | cut -d: -f2-)"
+loader_env="SYSTEM_LOADER_IMAGE=${RIG_LOADER_IMAGE:-corewaf/system-loader:loader-dev}
+ORCHESTRATOR_IMAGE=${RIG_LOADER_ORCHESTRATOR_IMAGE:-corewaf/orchestrator:loader-dev}
+LOADER_ZONE=$RIG_DOMAIN
+LOADER_DISCOVERY=${RIG_LOADER_DISCOVERY:-zone}
+LOADER_BOOTSTRAP_HOST_PATH=/etc/corewaf-bootstrap
+LOADER_PLAIN_HTTP=${RIG_DEPLOYMENT_PLAIN_HTTP:-true}
+COREWAF_REGISTRY=$(reg_host)
+COREWAF_REGISTRY_USERNAME=AWS
+COREWAF_REGISTRY_PASSWORD=$loader_tok"
+cat <<EOF
+    - path: /etc/default/corewaf
+      mode: 0600
+      contents:
+        inline: |
+$(printf '%s\n' "$loader_env" | ind 10)
+EOF
+fi
 if [[ -n "$aws_creds" ]]; then
 cat <<EOF
     - path: /root/.aws/credentials
@@ -279,6 +347,38 @@ cat <<EOF
         WantedBy=multi-user.target
 EOF
 fi
+if [[ "${RIG_LAUNCH:-compose}" == loader ]]; then
+# the loader resolves the outside world (registry) with the system resolvers,
+# never with the unit DNS the daemon hands containers by default
+loader_dns_flags=""; for r in ${RIG_BOOTSTRAP_RESOLVER:-}; do loader_dns_flags+=" --dns $r"; done
+cat <<EOF
+    # System Loader (RIG_LAUNCH=loader): started by systemd at boot, as in
+    # production. Rig variant of waf/system-loader/systemd/corewaf-system-loader.service:
+    # the rig bootstrap lives at /etc/corewaf-bootstrap and there is no host
+    # Caddy unit (caddy-edge is a service), so no caddy network dependency.
+    - name: corewaf-system-loader.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=CoreWAF system loader (host package + DNS-driven service bundles)
+        After=docker.service network-online.target
+        Requires=docker.service
+        Wants=network-online.target
+        [Service]
+        Type=exec
+        Restart=always
+        RestartSec=10s
+        TimeoutStopSec=30s
+        EnvironmentFile=/etc/default/corewaf
+        ExecStartPre=-/usr/bin/docker rm -f corewaf-system-loader
+        ExecStartPre=/usr/bin/mkdir -p /var/lib/corewaf/loader
+        ExecStart=/usr/bin/docker run --rm --name corewaf-system-loader --log-driver=journald --hostname %H$loader_dns_flags --env-file /etc/default/corewaf -v /var/run/docker.sock:/var/run/docker.sock -v /etc/corewaf-bootstrap:/etc/bootstrap:ro -v /var/lib/corewaf/loader:/var/lib/corewaf/loader \${SYSTEM_LOADER_IMAGE}
+        ExecStop=/usr/bin/docker stop corewaf-system-loader
+        ExecReload=/usr/bin/docker kill -s HUP corewaf-system-loader
+        [Install]
+        WantedBy=multi-user.target
+EOF
+fi
 cat <<EOF
     # rig runs vm-stack over ssh; the prod compose-stacks flow arrives with the orchestrator
     - name: compose-stacks.service
@@ -305,20 +405,7 @@ cat <<EOF
             Environment=BOOTSTRAP_ARTIFACTS_REF=${RIG_BOOTSTRAP_ARTIFACTS_REF:-}
     # ECR pull trust: the prod template pins certs.d to the corewaf CA; the rig registry
     # is ECR with public TLS — point certs.d at the full system bundle instead
-    - name: rig-dns-finalize.service
-      enabled: true
-      contents: |
-        [Unit]
-        Description=Pin .internal to the rig DNS plane once it answers; drop the boot resolver
-        After=network-online.target
-        Wants=network-online.target
-        [Service]
-        Type=oneshot
-        RemainAfterExit=true
-        ExecStart=/usr/bin/bash /etc/rig-dns-finalize.sh
-        [Install]
-        WantedBy=multi-user.target
-    - name: rig-registry-ca-fix.service
+$UNITS_DNS    - name: rig-registry-ca-fix.service
       enabled: true
       contents: |
         [Unit]

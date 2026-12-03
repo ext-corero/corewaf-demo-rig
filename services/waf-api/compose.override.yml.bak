@@ -1,0 +1,2 @@
+services:
+  waf-api: { image: corewaf/waf-api:dev-sd, pull_policy: never }

@@ -3,7 +3,26 @@
   "service": {
     "name": "vmsecd",
     "description": "Secrets-manager (vmsecd, KDBX cold-boot plane); one instance per dns VM.",
-    "sources": { "vmsecd": { "image": "secrets-manager", "version": "3.0.2-ee5ce66" } },
-    "docker": { "projectName": "vmsecd" }
+    "sources": {
+      "vmsecd": {
+        "image": "secrets-manager",
+        "version": "3.0.2-ee5ce66"
+      }
+    },
+    "artifact": {
+      "volume": "vmsecd-bundle"
+    },
+    "docker": {
+      "projectName": "vmsecd",
+      "volumes": [
+        {
+          "vmsecd-bundle": "keep"
+        }
+      ]
+    },
+    "files": [
+      "service.json",
+      "compose.yml"
+    ]
   }
 }

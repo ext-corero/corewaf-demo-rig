@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # vm-stack — (re)start the role's docker stack inside the guest.
-# Two launch paths, selected by RIG_LAUNCH (opt-in flag; default = legacy):
+# Launch paths, selected by RIG_LAUNCH (opt-in flag; default = legacy):
+#   loader: the System Loader (systemd, installed by ignite.sh) discovers and
+#     deploys this host's bundles from the deployment registry; vm-stack only
+#     refreshes rig plumbing and waits for it (see the block below).
 #   compose (default): the original contract — docker compose with
 #     inventory.env/images.env + compose/<role>.yml from /opt/v2 (unchanged).
 #   orchestrator: prod-shape system configuration — per-service service.json +
@@ -12,6 +15,52 @@ source "${RIG_LIB:-/usr/local/bin/rig-lib.sh}"
 [[ "$ROLE" == kit ]] && { log "kit nodes have no rig stack"; exit 0; }
 # the guest's dockerd may still be starting right after boot
 vm-ssh "$GUEST_SUDO $(docker_start_cmd) >/dev/null 2>&1 || true; for i in \$(seq 1 60); do $GUEST_SUDO docker info >/dev/null 2>&1 && exit 0; sleep 2; done; echo 'dockerd not ready' >&2; exit 1" || exit 1
+
+if [[ "${RIG_LAUNCH:-compose}" == loader ]]; then
+    # System Loader path: the loader is installed by Ignition and started by
+    # systemd at boot (node/bin/ignite.sh); it discovers this host's labels from
+    # the zone artifact and deploys their bundles itself. vm-stack only does the
+    # rig plumbing around it, then waits for the first clean reconcile:
+    #   - the loader + orchestrator dev images exist only on the rig host:
+    #     (re)load them into the guest when missing or stale
+    #   - refresh the 12h ECR token the orchestrator uses for image pulls
+    #   - restart the loader (re-reads /etc/default/corewaf; deployed labels are
+    #     no-ops — its state is on the docker disk)
+    # Publish bundles + zone first: scripts/publish-deployment.sh.
+    LIMG="${RIG_LOADER_IMAGE:-corewaf/system-loader:loader-dev}"
+    OIMG="${RIG_LOADER_ORCHESTRATOR_IMAGE:-corewaf/orchestrator:loader-dev}"
+    for img in "$LIMG" "$OIMG"; do
+        want="$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null)" || die "host lacks $img — build it (see README: RIG_LAUNCH=loader)"
+        have="$(vm-ssh "$GUEST_SUDO docker image inspect -f '{{.Id}}' $img 2>/dev/null" </dev/null || true)"
+        if [[ "$have" != "$want" ]]; then
+            log "loading $img into the guest"
+            docker save "$img" | vm-ssh "$GUEST_SUDO docker load >/dev/null" || die "docker load of $img failed"
+        fi
+    done
+    tok="$(reg_token 2>/dev/null)"
+    [[ -n "$tok" ]] || tok="$(jq -r --arg h "$(reg_host)" '.auths[$h].auth // empty' "$AUTH_DIR/docker-config.json" 2>/dev/null | base64 -d 2>/dev/null | cut -d: -f2-)"
+    [[ -n "$tok" ]] || die "cannot obtain an ECR token (reg_token / $AUTH_DIR/docker-config.json)"
+    vm-ssh "$GUEST_SUDO test -f /etc/default/corewaf" </dev/null \
+        || die "no /etc/default/corewaf in the guest — it was provisioned without RIG_LAUNCH=loader (reprovision: vm-ssh 'sudo /reprovision' + restart the VM)"
+    vm-ssh "$GUEST_SUDO sed -i 's|^COREWAF_REGISTRY_PASSWORD=.*|COREWAF_REGISTRY_PASSWORD=$tok|' /etc/default/corewaf" </dev/null || die "token refresh failed"
+    # Warm-flip hygiene: stacks from the other launch paths hold the published ports.
+    vm-ssh "$GUEST_SUDO sh -c 'for p in compose obs-rig secrets-rig; do docker compose -p \$p down --remove-orphans >/dev/null 2>&1 || true; done'" </dev/null || true
+    since="$(vm-ssh 'date -u +%Y-%m-%dT%H:%M:%SZ' </dev/null)"
+    log "restarting the system loader"
+    vm-ssh "$GUEST_SUDO systemctl restart corewaf-system-loader" </dev/null || die "loader restart failed"
+    rc=1
+    for _ in $(seq 1 120); do
+        line="$(vm-ssh "$GUEST_SUDO docker logs --since $since corewaf-system-loader 2>&1 | grep 'msg=\"reconcile: done\"' | tail -1" </dev/null || true)"
+        if [[ -n "$line" ]]; then
+            if [[ "$line" == *'pending=""'* ]]; then log "loader: ${line#*msg=}"; rc=0; break; fi
+            log "loader still converging: ${line#*msg=}"
+        fi
+        sleep 5
+    done
+    [[ $rc -eq 0 ]] || log "loader did not converge — see: qemu/rig-qemu ssh <node> 'sudo journalctl -u corewaf-system-loader -n 100'"
+    [[ $rc -eq 0 ]] && touch "$STATE_DIR/share/ready"
+    exit $rc
+fi
 
 if [[ "${RIG_LAUNCH:-compose}" == orchestrator ]]; then
     [[ "${RIG_MODE:-pull}" == source ]] && die "RIG_MODE=source is the legacy path's build mode; with RIG_LAUNCH=orchestrator use a services/<svc>/compose.override.yml dev pin (see README)"
@@ -27,33 +76,39 @@ if [[ "${RIG_LAUNCH:-compose}" == orchestrator ]]; then
     [[ -n "$tok" ]] || die "cannot obtain an ECR token (reg_token / $AUTH_DIR/docker-config.json)"
     # Warm-flip hygiene: the legacy projects hold the published ports.
     vm-ssh "$GUEST_SUDO sh -c 'for p in compose obs-rig secrets-rig; do docker compose -p \$p down --remove-orphans >/dev/null 2>&1 || true; done'" || true
+    env_res="$(vm-ssh "sed -n 's/^env_resolvers=//p' /etc/corewaf-bootstrap" </dev/null 2>/dev/null || true)"
     rc=0
     while IFS= read -r svc; do
         [[ -z "$svc" || "$svc" == \#* ]] && continue
         log "orchestrator compose up: $svc"
-        # Stage the service dir onto the nodestate share GUEST-side (rw at
-        # /opt/rig-state via 9p; host sees it under $STATE_DIR/share/services).
-        # Fresh copy each run; guest-side keeps the 9p dentry cache coherent
-        # (a host-side rm+recreate under the live mount yields phantom EEXIST
-        # on the orchestrator's later mkdir). Picks up the git-ignored
-        # compose.override.yml dev pin. share/ready is untouched.
-        vm-ssh "$GUEST_SUDO sh -c 'rm -rf /opt/rig-state/services/$svc && mkdir -p /opt/rig-state/services && cp -r --no-preserve=ownership /opt/v2/services/$svc /opt/rig-state/services/'" </dev/null \
-            || { rc=$?; log "staging $svc failed (rc=$rc)"; break; }
+        # Stage the service dir INTO ITS BUNDLE VOLUME (service.artifact.volume)
+        # guest-side, then compose up with that volume at /svc — the same shape
+        # the attested `run` uses (the loader binds the volume, the orchestrator
+        # renders into it, the stack mounts it via subpath). One compose file
+        # serves both paths. Fresh copy each run; picks up the git-ignored
+        # compose.override.yml dev pin.
+        vol="$(jq -r '.service.artifact.volume // empty' "$V2_DIR/services/$svc/service.json")"
+        [[ -n "$vol" ]] || { rc=1; log "$svc: service.json declares no artifact.volume"; break; }
+        vm-ssh "$GUEST_SUDO docker run --rm --entrypoint /bin/sh -v $vol:/svc -v /opt/v2/services/$svc:/src:ro $RIG_ORCHESTRATOR_REF -c 'find /svc -mindepth 1 -delete && cp -r /src/. /svc/'" </dev/null \
+            || { rc=$?; log "staging $svc into volume $vol failed (rc=$rc)"; break; }
         if [[ "$svc" == dns ]]; then
             # Dev-path env-asset fill: compose up skips asset staging (attested-only),
-            # so seed the dns-seed volume here. Step 2's attested run pulls the real
-            # zone-<zone>-seed artifact instead. The orchestrator image is alpine.
+            # so seed the dns-seed volume here. The attested run (RIG_LAUNCH=loader)
+            # pulls the real zone-<zone>-seed artifact instead. The orchestrator image is alpine.
             vm-ssh "$GUEST_SUDO docker run --rm --entrypoint /bin/sh -v dns-seed:/dst -v /opt/v2/seed:/src:ro $RIG_ORCHESTRATOR_REF -c 'cp /src/rig.internal.zone /dst/'" </dev/null \
                 || { rc=$?; log "dns-seed volume fill failed (rc=$rc)"; break; }
         fi
         cmd="$GUEST_SUDO docker run --rm"
+        # system resolvers (env_resolvers), not the unit DNS the daemon defaults
+        # containers to under RIG_DNS_SPLIT — the orchestrator must work before coredns
+        for r in $(echo "$env_res" | tr ',' ' '); do cmd+=" --dns $r"; done
         cmd+=" -v /var/run/docker.sock:/var/run/docker.sock"
         cmd+=" -v /etc/corewaf-bootstrap:/etc/bootstrap:ro"
-        cmd+=" -v /opt/rig-state/services/$svc:/opt/rig-state/services/$svc"
+        cmd+=" -v $vol:/svc"
         cmd+=" -e COREWAF_REGISTRY=$(reg_host)"
         cmd+=" -e COREWAF_REGISTRY_USERNAME=AWS"
         cmd+=" -e COREWAF_REGISTRY_PASSWORD='$tok'"
-        cmd+=" $RIG_ORCHESTRATOR_REF compose up --manifest /opt/rig-state/services/$svc/service.json"
+        cmd+=" $RIG_ORCHESTRATOR_REF compose up --manifest /svc/service.json"
         vm-ssh "$cmd" </dev/null || { rc=$?; log "orchestrator failed on $svc (rc=$rc)"; break; }
     done < "$rolefile"
     # a successful (re)start IS readiness — same health-flag contract as legacy

@@ -3,7 +3,31 @@
   "service": {
     "name": "caddy-edge",
     "description": "App-node HTTP ingress (caddy-docker-proxy, label-driven).",
-    "sources": { "caddy": { "image": "caddy-docker-proxy", "version": "1.0.1-dc8f18b" } },
-    "docker": { "projectName": "caddy-edge", "networks": [ { "app-rig": "bridge" } ] }
+    "sources": {
+      "caddy": {
+        "image": "caddy-docker-proxy",
+        "version": "1.0.1-dc8f18b"
+      }
+    },
+    "artifact": {
+      "volume": "caddy-edge-bundle"
+    },
+    "docker": {
+      "projectName": "caddy-edge",
+      "networks": [
+        {
+          "app-rig": "bridge"
+        }
+      ],
+      "volumes": [
+        {
+          "caddy-edge-bundle": "keep"
+        }
+      ]
+    },
+    "files": [
+      "service.json",
+      "compose.yml"
+    ]
   }
 }

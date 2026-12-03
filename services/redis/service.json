@@ -3,7 +3,28 @@
   "service": {
     "name": "redis",
     "description": "Platform cache/queue (app node).",
-    "docker": { "projectName": "redis", "networks": [ { "app-rig": "bridge" } ] },
-    "variables": { "IMAGE_REDIS": "redis:7-alpine" }
+    "artifact": {
+      "volume": "redis-bundle"
+    },
+    "docker": {
+      "projectName": "redis",
+      "networks": [
+        {
+          "app-rig": "bridge"
+        }
+      ],
+      "volumes": [
+        {
+          "redis-bundle": "keep"
+        }
+      ]
+    },
+    "files": [
+      "service.json",
+      "compose.yml"
+    ],
+    "variables": {
+      "IMAGE_REDIS": "redis:7-alpine"
+    }
   }
 }

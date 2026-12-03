@@ -4,16 +4,49 @@
     "name": "dns",
     "description": "Rig resolver stack (per dns VM): redis + coredns + dns-bridge.",
     "sources": {
-      "coredns":    { "image": "coredns-redis", "version": "0.2.1-9c45d13" },
-      "dns-bridge": { "image": "dns-bridge",    "version": "0.2.1-9c45d13" }
+      "coredns": {
+        "image": "coredns-redis",
+        "version": "0.2.1-9c45d13"
+      },
+      "dns-bridge": {
+        "image": "dns-bridge",
+        "version": "0.2.1-9c45d13"
+      }
     },
-    "docker": { "projectName": "dns", "volumes": [ { "dns-seed": "keep" } ] },
-    "_comment_assets": "dns-seed = the bootstrap zone artifact. The ref is the COMPLETE sequence, authored here as data (every ${var} is a verbatim bootstrap key) — the orchestrator composes nothing; the loader may equally supply such a ref from discovery. compose-up (dev) skips asset staging by design — vm-stack fills the volume from seed/; Step 2's attested run pulls the artifact. Volume stays keep until that run refills it (recreate would wipe the dev fill).",
-    "assets": { "dns-seed": { "ref": "${oci_registry}/${deployment_ns}/zone-${CS_DOMAIN}-seed:${release}" } },
+    "artifact": {
+      "volume": "dns-bundle"
+    },
+    "docker": {
+      "projectName": "dns",
+      "volumes": [
+        {
+          "dns-bundle": "keep"
+        },
+        {
+          "dns-seed": "keep"
+        }
+      ]
+    },
+    "assets": {
+      "dns-seed": {
+        "ref": "${deployment_registry}/${deployment_ns}/zone-${CS_DOMAIN}-seed:${release}"
+      }
+    },
     "templates": [
-      { "source": "templates/Corefile", "destination": "config/Corefile", "overwrite": true }
+      {
+        "source": "templates/Corefile",
+        "destination": "config/Corefile",
+        "overwrite": true
+      }
     ],
-    "files": [ "service.json", "compose.yml", "templates/Corefile" ],
-    "variables": { "IMAGE_REDIS": "redis:7-alpine" }
+    "files": [
+      "service.json",
+      "compose.yml",
+      "templates/Corefile"
+    ],
+    "variables": {
+      "IMAGE_REDIS": "redis:7-alpine"
+    },
+    "_comment_assets": "dns-seed = the bootstrap zone artifact. The ref is the COMPLETE sequence, authored here as data (every ${var} is a verbatim bootstrap key; deployment_registry = the deployment-plane registry, which may differ from the image registry) — the orchestrator composes nothing; the loader may equally supply such a ref from discovery. compose-up (dev) skips asset staging by design — vm-stack fills the volume from seed/; Step 2's attested run pulls the artifact. Volume stays keep until that run refills it (recreate would wipe the dev fill)."
   }
 }

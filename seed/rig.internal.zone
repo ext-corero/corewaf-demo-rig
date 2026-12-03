@@ -11,7 +11,7 @@
 $ORIGIN rig.internal.
 $TTL 60
 @        60  IN  SOA   ns.rig.internal. admin.rig.internal. (
-              2026090203  ; serial
+              2026120101  ; serial
               300         ; refresh
               60          ; retry
               3600        ; expire
@@ -62,3 +62,16 @@ grafana      60  IN  CNAME obs-1.rig.internal.
 loki         60  IN  CNAME obs-1.rig.internal.
 mimir        60  IN  CNAME obs-1.rig.internal.
 alertmanager 60  IN  CNAME obs-1.rig.internal.
+
+; ---------------------------------------------------------------------------
+; Host placement — the System Loader's discovery records, the same shape
+; terraform/modules/common/dns/records publishes: TXT "CNAMEs: a,b" on each
+; host lists the labels (service bundles) it runs. Mirrors services/roles/*
+; (the vm-stack path) so both launch paths deploy the same placement.
+; ---------------------------------------------------------------------------
+app-1    60  IN  TXT   "CNAMEs: step-ca,etcd,redis,waf-api,gui,caddy-edge"
+dns-1    60  IN  TXT   "CNAMEs: dns,vmsecd"
+dns-2    60  IN  TXT   "CNAMEs: dns,vmsecd"
+gw-1     60  IN  TXT   "CNAMEs: gw"
+gw-2     60  IN  TXT   "CNAMEs: gw"
+obs-1    60  IN  TXT   "CNAMEs: obs"
