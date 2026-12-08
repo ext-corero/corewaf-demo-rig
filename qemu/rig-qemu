@@ -86,7 +86,21 @@ case "$cmd" in
        TOKEN="$(env RIG_LIB="$RIG_LIB" rig mint "kit-$NAME" "${TENANT:-}" 2>/dev/null | grep -E '^eyJ' | tail -1 || true)"
        [[ -n "$TOKEN" ]] || TOKEN="$(rig mint "kit-$NAME" corero-system-owner-tunnel-gateway 2>/dev/null | grep -E '^eyJ' | tail -1 || true)"
        [[ -n "$TOKEN" ]] || die "could not mint a token"
-       env NODE_KEY="$key" ROLE=kit STATE_DIR="$QDIR/state/$n" RUN_DIR="$QDIR/run/$n" kit-enrol "$TOKEN" ;;
+       env NODE_KEY="$key" ROLE=kit STATE_DIR="$QDIR/state/$n" RUN_DIR="$QDIR/run/$n" kit-enrol "$TOKEN"
+       # Demo sites: deploy the seeded demo sites (waf-api demo/seed_fleet.py —
+       # 4 tenants on the shared CRS) to the freshly enrolled demo kit and
+       # activate once, so the demo starts with ACTIVE, blocking sites rather
+       # than a queue to approve/activate. Waits for the kit to register.
+       if [[ "$NAME" == demo && "${NO_DEMO_SITES:-0}" != 1 ]]; then
+         log "deploying the demo sites to kit-$NAME (NO_DEMO_SITES=1 skips)"
+         out=""
+         for _ in $(seq 1 36); do
+           out="$(env RIG_LIB="$RIG_LIB" rig exec app-1 rig2-waf-api sh -c 'cd /app/demo && python seed_fleet.py' 2>&1 || true)"
+           grep -q "Deploying to WAF instance" <<<"$out" && break
+           sleep 5
+         done
+         tail -7 <<<"$out"
+       fi ;;
   stop|down) for n in kit-demo kit-a kit-b app-1 dns-1 dns-2 gw-1 gw-2 obs-1; do
         p=$(pid_of "$n"); [[ -n "$p" ]] && { echo "  stopping $n"; kill -TERM "$p" 2>/dev/null || true; }; done
        for _ in $(seq 1 100); do pgrep -f "qemu-system-x86_64.*demo-rig-node" >/dev/null || break; sleep 2; done; echo "stopped" ;;
