@@ -7,7 +7,7 @@
     "sources": {
       "tunnel-gateway": {
         "image": "tunnel-gateway",
-        "version": "0.0.29-73364a3"
+        "version": "0.0.30-d5ac84c"
       },
       "caddy": {
         "image": "caddy-docker-proxy",
