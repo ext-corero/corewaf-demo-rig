@@ -6,7 +6,7 @@
     "sources": {
       "coredns": {
         "image": "coredns-redis",
-        "version": "0.2.1-9c45d13"
+        "version": "0.2.9-402b38f"
       },
       "dns-bridge": {
         "image": "dns-bridge",
