@@ -26,28 +26,26 @@
 	auto_https disable_redirects
 	layer4 {
 		:443 {
-			@kit {
-				tls sni *.{$NODE_NAME}.bridges.{{ .Env.TUNNEL_ZONE }}
-				vars_regexp kit {l4.tls.server_name} ^(?P<hwid>[^.]+)\.
-			}
+			# ONE self-contained matcher per set (tls sni_regexp): caddy-l4 evaluates the
+			# matchers of a set in random order, so the former `tls sni` + vars_regexp
+			# {l4.tls.server_name} pair captured "" whenever vars_regexp ran first and the
+			# connection went nowhere (tunnel-gateway 85b9ca7; ported here 2026-12-10).
+			@kit tls sni_regexp kit ^(?P<hwid>[^.]+)\.{$NODE_NAME}\.bridges\.{{ .Env.TUNNEL_ZONE }}$
 			route @kit {
-				proxy {l4.regexp.kit.hwid}-peer.{{ .Env.TUNNEL_ZONE }}:443
+				proxy {tls.regexp.kit.hwid}-peer.{{ .Env.TUNNEL_ZONE }}:443
 			}
 			# Overlay reverse channel: <uuid>.waf.internal — GATEWAY-FREE
 			# (the api writes this CNAME at registration; re-home rewrites only
 			# the target, never the name). The wildcard matches the single uuid
-			# label; the vars_regexp captures it as the routing key, restricted
+			# label; the sni_regexp captures it as the routing key, restricted
 			# to hex+hyphen with an EXACT .waf.internal suffix so a crafted SNI
 			# can't steer the passthrough to an arbitrary <x>-peer host (regex
 			# avoids {n} quantifiers — caddy-docker-proxy would mis-read them as
 			# placeholders). Routes to <uuid>-peer.internal (api CNAME ->
 			# <hwid>-peer -> kit clientIP): same passthrough as @kit, no gw label.
-			@overlay {
-				tls sni *.waf.{{ .Env.TUNNEL_ZONE }}
-				vars_regexp ov {l4.tls.server_name} ^(?P<id>[0-9a-fA-F-]+)\.waf\.{{ .Env.TUNNEL_ZONE }}$
-			}
+			@overlay tls sni_regexp ov ^(?P<id>[0-9a-fA-F-]+)\.waf\.{{ .Env.TUNNEL_ZONE }}$
 			route @overlay {
-				proxy {l4.regexp.ov.id}-peer.{{ .Env.TUNNEL_ZONE }}:443
+				proxy {tls.regexp.ov.id}-peer.{{ .Env.TUNNEL_ZONE }}:443
 			}
 			@gw tls sni {$FQDN}
 			route @gw {
