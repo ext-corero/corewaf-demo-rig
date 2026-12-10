@@ -38,6 +38,9 @@ services:
       PROVISIONING_API_DOMAIN_API_URL: http://localhost:8002
       PROVISIONING_API_DOMAIN_SCOPE_ORG_ID: corero-system-owner
       SSL_CERT_FILE: /etc/operator-ca/root.crt
+      # DNS diversion chain (waf-api docs/dns-diversion-chain.md): activation
+      # publishes the customer-facing records into this zone. Empty = off.
+      WAAP_SERVICE_ZONE: waap.${CS_DOMAIN}
     volumes:
       - waf-api-state:/var/lib/waf-api
       - ${root_ca_cert}:/etc/operator-ca/root.crt:ro

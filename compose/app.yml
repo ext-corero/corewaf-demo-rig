@@ -89,6 +89,7 @@ services:
       ETCD_PORT: "2379"
       ALLOWED_NAMESPACES: '["corero-core","corero-system"]'
       DEFAULT_NAMESPACE: corero-core
+      WAAP_SERVICE_ZONE: waap.rig.internal
       LOG_LEVEL: INFO
       LOG_FORMAT: json
       DEBUG_MODE: "false"

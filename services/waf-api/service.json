@@ -7,7 +7,7 @@
     "sources": {
       "api": {
         "image": "api",
-        "version": "0.1.54-82a92f5"
+        "version": "0.1.55-d519e4f"
       }
     },
     "artifact": {
