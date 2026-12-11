@@ -7,7 +7,7 @@
 name: os-image
 on:
   push:
-    branches: [main, feature/flatcar-v0]
+    branches: [main]
     paths: ["images.env", ".github/workflows/os-image.yml"]
   workflow_dispatch:
     inputs:
@@ -30,7 +30,7 @@ jobs:
         with:
           repository: ext-corero/corewaf-workspace
           token: ${{ secrets.WORKSPACE_READ_TOKEN }}
-          ref: ${{ inputs.workspace_ref || 'feature/flatcar-v0' }}
+          ref: ${{ inputs.workspace_ref || 'main' }}
           path: .workspace
           sparse-checkout: cicd/scripts
       - id: pins
