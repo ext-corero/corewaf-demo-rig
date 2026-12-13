@@ -10,7 +10,7 @@
       },
       "dns-bridge": {
         "image": "dns-bridge",
-        "version": "0.2.8-e112bc3"
+        "version": "0.2.9-7ed7dd9"
       }
     },
     "artifact": {
