@@ -6,7 +6,7 @@
     "sources": {
       "vmsecd": {
         "image": "secrets-manager",
-        "version": "3.0.7-7536bcd"
+        "version": "3.0.8-ba43a93"
       }
     },
     "artifact": {
