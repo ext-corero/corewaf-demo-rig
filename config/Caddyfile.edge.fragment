@@ -97,67 +97,96 @@
 # Transparent authorizing proxy (INTERIM docker-IP-punch).
 #
 # The gateway DNATs kit->STAMPED-service traffic to the edge on the SAME port
-# (apiGateway :8080, Loki :3100, Mimir :9009; OTEL :4318 when present). The
-# DNAT preserves the dest port, so the edge recovers it from
-# {http.request.local.port} (the port the connection arrived on) — ONE block
-# binds all the static ports and forwards to {http.request.host} on whichever
-# port it came in on, so the upstream Host stays transparent (whatever the kit
-# dialed, incl. tenant overrides) and the port matches without being hardcoded.
-# The kit's WG source IP survives the DNAT
-# (gateway POSTROUTING RETURN + FORWARD accept), so forward_auth hands it to
-# /internal/authorize, which returns the authoritative X-Scope-OrgID;
+# (apiGateway :8080, Loki :3100, Mimir :9009; OTEL :4318 when present). These
+# are the STANDARD addresses every kit dials (tunnel-defaults). The DNAT
+# preserves the dest port and the kit's WG source IP (gateway POSTROUTING
+# RETURN + FORWARD accept), so forward_auth hands both to /internal/authorize,
+# which identifies the kit and returns the authoritative X-Scope-OrgID;
 # copy_headers stamps it onto the upstream request, REPLACING any kit-asserted
-# scope (the gateway is the identity authority). INBOUND stays plain http://
-# (the DNAT'd kit traffic is plain HTTP, protected by WireGuard; a bare port
-# would make Caddy attempt auto-HTTPS). OUTBOUND is upgraded to TLS: the proxy
-# re-originates each request as https:// to the SAME host:port (transport tls,
-# skip-verify for now) so the gateway→service leg is encrypted on the wire.
-# Full inbound-TLS / SNI-uplink transparent proxy stays deferred (epic #94).
+# scope (the gateway is the only tenant authority — workspace
+# docs/techdocs/docs/architecture/kit-telemetry-path.md, H1-H6). INBOUND is
+# plain http:// (kit traffic is clear HTTP inside WireGuard, so the gateway can
+# read and stamp the headers).
 #
-# NOTE: this per-port scheme is RIG-INTERIM. In production every service is
-# behind :443 (HTTPS, SNI-routed), so the gateway DNATs a single :443 and the
-# edge routes by SNI to the right upstream — one listener, no per-port, native
-# TLS end to end. The per-port DNAT only exists because the rig runs services
-# on distinct clear-HTTP ports today. It disappears with native TLS + SNI
-# uplink (epic #94: tasks #95 native-TLS, #98 caddy-l4 SNI uplink).
+# Where it goes (F3):
+#   - TELEMETRY (Loki / Mimir / OTEL): authorize also returns the kit's
+#     tenant's PROVISIONED sink (X-Corewaf-Upstream = host:port,
+#     X-Corewaf-Upstream-Scheme = https|http, from the tenant chain's record).
+#     The edge proxies there — TLS when the record says https — with Host set
+#     to the sink and the kit's request path unchanged. A destination the kit
+#     names (X-Corewaf-Sink) is IGNORED for routing (authorize only compares
+#     it and counts divergence, F6) and stripped before forwarding.
+#   - PLATFORM API (8080): no upstream headers from authorize; the request
+#     keeps today's route to {http.request.host}:{http.request.local.port},
+#     stamped with the kit-manager service identity.
+# One static config for every kit and tenant: per-tenant routing is data that
+# authorize returns per request, so enrolling a kit or changing a tenant's
+# sink never touches this file.
 (authz_stamp) {
 	forward_auth tunnel-gw:19443 {
 		uri /internal/authorize
-		# X-Scope-OrgID: the kit's tenant scope (REPLACES any kit-asserted value).
+		# X-Scope-OrgID: the authoritative scope (REPLACES any kit-asserted value):
+		#   the kit's tenant for telemetry, its kit-manager identity for the API.
 		# X-Kit-HwId: the kit's ZT-validated underlay hwId, so caddy_api can bind
-		# the overlay (CaddyInstance uuid) to this kit's ZTK at registration.
-		# X-Scope-Namespace: the namespace the kit's ZT identity resolves within
-		# (gateway settings.namespace) — stamped authoritatively like the others.
-		copy_headers X-Scope-OrgID X-Kit-HwId X-Scope-Namespace
+		#   the overlay (CaddyInstance uuid) to this kit's ZTK at registration.
+		# X-Scope-Namespace: the namespace the kit's ZT identity resolves within.
+		# X-Corewaf-Upstream(-Scheme): telemetry only — the provisioned sink.
+		copy_headers X-Scope-OrgID X-Kit-HwId X-Scope-Namespace X-Corewaf-Upstream X-Corewaf-Upstream-Scheme
 		header_up X-Kit-Source-IP {http.request.remote.host}
-		# The destination the reverse_proxy below dials (same placeholders), so
-		# /internal/authorize stamps the right scope: telemetry sinks (Loki /
-		# Mimir / OTEL) get the kit's TENANT, the platform API its kit-manager
-		# service identity. header_up overwrites any kit-sent value.
+		# The standard address the kit dialed, so authorize can tell telemetry
+		# (and which type) from the API. header_up overwrites any kit-sent value.
 		header_up X-Kit-Dest-Host {http.request.host}
 		header_up X-Kit-Dest-Port {http.request.local.port}
 	}
 }
 
-# One block for ALL DNAT'd service ports. The listener addresses ARE the
-# static ports we forward (add a service port -> add it to this list; nothing
-# else changes). The reverse_proxy NEVER hardcodes the port: it takes it from
-# {http.request.local.port} — the port the connection arrived on, which the
-# DNAT preserved, i.e. the matching static port. Host comes from the Host
-# header; the PATH passes through untouched (reverse_proxy forwards the full
-# request URI by default).
-#
-# OUTBOUND IS PLAIN HTTP for now. The TLS-upgrade (re-originate https:// to the
-# same host:port) was reverted: the rig upstreams (API :8080, Loki :3100,
-# Mimir :9009) serve PLAIN HTTP on these ports, so a TLS dial fails ("first
-# record does not look like a TLS handshake" / connection refused). The
-# outbound TLS upgrade is blocked until each target accepts TLS on its port —
-# that's the deferred work, alongside the client-side port normalization +
-# SNI-uplink (epic #94). Re-add `transport http { tls_insecure_skip_verify }`
-# once the targets are TLS-ready.
+# One block for ALL DNAT'd service ports (add a service port -> add it to
+# DNAT_PORT_LIST; nothing else changes). `route` keeps the directives in the
+# order written:
+#   1. strip any routing headers the KIT sent — only authorize may set them;
+#   2. authorize (identify, stamp, and for telemetry return the sink);
+#   3. drop the kit's named destination (it never leaves the gateway);
+#   4. proxy: https sink / http sink / API.
+# TLS to a sink is verified against the platform CA root (step-ca, mounted at
+# /etc/ssl/rigca/root.crt). A sink with a public-CA certificate (e.g. a
+# customer-hosted endpoint) needs a trust decision first — open item in the
+# telemetry-path doc ("trust and credentials for tenant-owned sinks").
 http://:8080, http://:3100, http://:9009 {
-	import authz_stamp
-	reverse_proxy {http.request.host}:{http.request.local.port} {
-		header_up -Authorization
+	route {
+		request_header -X-Corewaf-Upstream
+		request_header -X-Corewaf-Upstream-Scheme
+		import authz_stamp
+		request_header -X-Corewaf-Sink
+
+		@sink_tls header X-Corewaf-Upstream-Scheme https
+		handle @sink_tls {
+			reverse_proxy {http.request.header.X-Corewaf-Upstream} {
+				header_up Host {upstream_hostport}
+				header_up -Authorization
+				header_up -X-Corewaf-Upstream
+				header_up -X-Corewaf-Upstream-Scheme
+				transport http {
+					tls
+					tls_trust_pool file /etc/ssl/rigca/root.crt
+				}
+			}
+		}
+
+		@sink_plain header X-Corewaf-Upstream-Scheme http
+		handle @sink_plain {
+			reverse_proxy {http.request.header.X-Corewaf-Upstream} {
+				header_up Host {upstream_hostport}
+				header_up -Authorization
+				header_up -X-Corewaf-Upstream
+				header_up -X-Corewaf-Upstream-Scheme
+			}
+		}
+
+		# Platform API: unchanged (the kit-named host on the DNAT'd port).
+		handle {
+			reverse_proxy {http.request.host}:{http.request.local.port} {
+				header_up -Authorization
+			}
+		}
 	}
 }
