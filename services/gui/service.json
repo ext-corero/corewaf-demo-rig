@@ -6,7 +6,7 @@
     "sources": {
       "gui": {
         "image": "gui",
-        "version": "2.0.45-4178f63"
+        "version": "2.0.46-a46763a"
       }
     },
     "artifact": {
