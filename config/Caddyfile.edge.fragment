@@ -130,6 +130,12 @@
 		# (gateway settings.namespace) — stamped authoritatively like the others.
 		copy_headers X-Scope-OrgID X-Kit-HwId X-Scope-Namespace
 		header_up X-Kit-Source-IP {http.request.remote.host}
+		# The destination the reverse_proxy below dials (same placeholders), so
+		# /internal/authorize stamps the right scope: telemetry sinks (Loki /
+		# Mimir / OTEL) get the kit's TENANT, the platform API its kit-manager
+		# service identity. header_up overwrites any kit-sent value.
+		header_up X-Kit-Dest-Host {http.request.host}
+		header_up X-Kit-Dest-Port {http.request.local.port}
 	}
 }
 
