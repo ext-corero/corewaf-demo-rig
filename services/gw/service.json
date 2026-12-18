@@ -42,7 +42,11 @@
       "_comment_zone": "TUNNEL_ZONE must stay a single dns label (used undotted inside a regex in the edge fragment)",
       "TUNNEL_ZONE": "internal",
       "_comment_dnat": "RIG-INTERIM per-port DNAT listener list; disappears with native TLS + SNI uplink (epic #94)",
-      "DNAT_PORT_LIST": "http://:8080, http://:3100, http://:9009"
+      "_comment_ports": "The port contract (workspace telemetry-path doc F7): one edge port per service, the same as the standard addresses in tunnel-defaults (the DNAT keeps the port).",
+      "PORT_API": "8080",
+      "PORT_LOGS": "3100",
+      "PORT_METRICS": "9009",
+      "PORT_OTEL": "4318"
     }
   }
 }
