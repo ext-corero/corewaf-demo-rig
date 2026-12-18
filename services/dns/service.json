@@ -6,11 +6,11 @@
     "sources": {
       "coredns": {
         "image": "coredns-redis",
-        "version": "0.2.10-e112bc3"
+        "version": "0.2.12-a404790"
       },
       "dns-bridge": {
         "image": "dns-bridge",
-        "version": "0.2.9-7ed7dd9"
+        "version": "0.2.10-a404790"
       }
     },
     "artifact": {
