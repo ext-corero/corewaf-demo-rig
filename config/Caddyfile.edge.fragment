@@ -96,70 +96,59 @@
 
 # Transparent authorizing proxy (INTERIM docker-IP-punch).
 #
-# The gateway DNATs kit->STAMPED-service traffic to the edge on the SAME port
-# (apiGateway :8080, Loki :3100, Mimir :9009; OTEL :4318 when present). These
-# are the STANDARD addresses every kit dials (tunnel-defaults). The DNAT
-# preserves the dest port and the kit's WG source IP (gateway POSTROUTING
-# RETURN + FORWARD accept), so forward_auth hands both to /internal/authorize,
-# which identifies the kit and returns the authoritative X-Scope-OrgID;
-# copy_headers stamps it onto the upstream request, REPLACING any kit-asserted
-# scope (the gateway is the only tenant authority — workspace
-# docs/techdocs/docs/architecture/kit-telemetry-path.md, H1-H6). INBOUND is
-# plain http:// (kit traffic is clear HTTP inside WireGuard, so the gateway can
-# read and stamp the headers).
+# Kits dial the STANDARD addresses (tunnel-defaults) in clear HTTP inside
+# WireGuard. The gateway DNATs that traffic to this edge on the SAME port and
+# keeps the kit's WG source IP. The destination IP is rewritten, so the PORT is
+# the only trace of which standard address the kit dialed. Hence the port
+# contract (workspace docs/techdocs/docs/architecture/kit-telemetry-path.md,
+# F7): ONE block per port, each declaring its service.
 #
-# Where it goes (F3):
-#   - TELEMETRY (Loki / Mimir / OTEL): authorize also returns the kit's
-#     tenant's PROVISIONED sink (X-Corewaf-Upstream = host:port,
-#     X-Corewaf-Upstream-Scheme = https|http, from the tenant chain's record).
-#     The edge proxies there — TLS when the record says https — with Host set
-#     to the sink and the kit's request path unchanged. A destination the kit
-#     names (X-Corewaf-Sink) is IGNORED for routing (authorize only compares
-#     it and counts divergence, F6) and stripped before forwarding.
-#   - PLATFORM API (8080): no upstream headers from authorize; the request
-#     keeps today's route to {http.request.host}:{http.request.local.port},
-#     stamped with the kit-manager service identity.
-# One static config for every kit and tenant: per-tenant routing is data that
-# authorize returns per request, so enrolling a kit or changing a tenant's
-# sink never touches this file.
+# Per request, /internal/authorize identifies the kit and returns:
+#   - X-Scope-OrgID: the kit's tenant (telemetry) or its <carrier>-kit-manager
+#     identity (API), REPLACING any kit-asserted scope (H1);
+#   - X-Corewaf-Upstream (host:port) + X-Corewaf-Upstream-Scheme (https|http):
+#     where to forward, always gateway data (H7): the tenant's provisioned sink
+#     (telemetry, F3) or tunnel-defaults' apiGateway (API, F8).
+# Kit input only SELECTS a service (the port); it never defines the
+# destination or the scope (H7). The kit's Host header plays no part, and its
+# named destination (X-Corewaf-Sink) is compared by authorize (divergence,
+# F6) and dropped here. No upstream from authorize -> 502, never a default
+# route. One static config for every kit and tenant: per-tenant routing is
+# data that authorize returns per request.
 (authz_stamp) {
 	forward_auth tunnel-gw:19443 {
 		uri /internal/authorize
-		# X-Scope-OrgID: the authoritative scope (REPLACES any kit-asserted value):
-		#   the kit's tenant for telemetry, its kit-manager identity for the API.
-		# X-Kit-HwId: the kit's ZT-validated underlay hwId, so caddy_api can bind
-		#   the overlay (CaddyInstance uuid) to this kit's ZTK at registration.
-		# X-Scope-Namespace: the namespace the kit's ZT identity resolves within.
-		# X-Corewaf-Upstream(-Scheme): telemetry only — the provisioned sink.
 		copy_headers X-Scope-OrgID X-Kit-HwId X-Scope-Namespace X-Corewaf-Upstream X-Corewaf-Upstream-Scheme
 		header_up X-Kit-Source-IP {http.request.remote.host}
-		# The standard address the kit dialed, so authorize can tell telemetry
-		# (and which type) from the API. header_up overwrites any kit-sent value.
-		header_up X-Kit-Dest-Host {http.request.host}
-		header_up X-Kit-Dest-Port {http.request.local.port}
+		# The service this port block serves (header_up overwrites any kit value).
+		header_up X-Corewaf-Service {args[0]}
 	}
 }
 
-# One block for ALL DNAT'd service ports (add a service port -> add it to
-# DNAT_PORT_LIST; nothing else changes). `route` keeps the directives in the
-# order written:
-#   1. strip any routing headers the KIT sent — only authorize may set them;
-#   2. authorize (identify, stamp, and for telemetry return the sink);
+# import stamped_proxy <service>. `route` keeps the steps in the order written:
+#   1. strip every identity / routing header the KIT sent: only the gateway
+#      sets them (authorize's copy_headers, or this block);
+#   2. authorize (identify, stamp, return the upstream);
 #   3. drop the kit's named destination (it never leaves the gateway);
-#   4. proxy: https sink / http sink / API.
-# TLS to a sink is verified against the platform CA root (step-ca, mounted at
-# /etc/ssl/rigca/root.crt). A sink with a public-CA certificate (e.g. a
-# customer-hosted endpoint) needs a trust decision first — open item in the
-# telemetry-path doc ("trust and credentials for tenant-owned sinks").
-http://:8080, http://:3100, http://:9009 {
+#   4. proxy to the upstream: TLS when the record says https (verified against
+#      the platform CA root, /etc/ssl/rigca/root.crt), Host set to the
+#      upstream, the kit's path unchanged.
+# A sink with a public-CA certificate (e.g. customer-hosted) needs a trust
+# decision first (open item in the telemetry-path doc).
+(stamped_proxy) {
 	route {
+		request_header -X-Scope-OrgID
+		request_header -X-Scope-Namespace
+		request_header -X-Kit-HwId
+		request_header -X-Kit-Source-IP
+		request_header -X-Corewaf-Service
 		request_header -X-Corewaf-Upstream
 		request_header -X-Corewaf-Upstream-Scheme
-		import authz_stamp
+		import authz_stamp {args[0]}
 		request_header -X-Corewaf-Sink
 
-		@sink_tls header X-Corewaf-Upstream-Scheme https
-		handle @sink_tls {
+		@up_tls header X-Corewaf-Upstream-Scheme https
+		handle @up_tls {
 			reverse_proxy {http.request.header.X-Corewaf-Upstream} {
 				header_up Host {upstream_hostport}
 				header_up -Authorization
@@ -172,8 +161,8 @@ http://:8080, http://:3100, http://:9009 {
 			}
 		}
 
-		@sink_plain header X-Corewaf-Upstream-Scheme http
-		handle @sink_plain {
+		@up_plain header X-Corewaf-Upstream-Scheme http
+		handle @up_plain {
 			reverse_proxy {http.request.header.X-Corewaf-Upstream} {
 				header_up Host {upstream_hostport}
 				header_up -Authorization
@@ -182,11 +171,25 @@ http://:8080, http://:3100, http://:9009 {
 			}
 		}
 
-		# Platform API: unchanged (the kit-named host on the DNAT'd port).
+		# authorize answered 2xx without an upstream: never guess one (H7).
 		handle {
-			reverse_proxy {http.request.host}:{http.request.local.port} {
-				header_up -Authorization
-			}
+			respond "no upstream" 502
 		}
 	}
+}
+
+# The port contract (F7): the PORT_* bundle variables, the same ports as the
+# standard addresses in tunnel-defaults (the gateway warns at registration if
+# they differ). INBOUND is plain http:// (clear inside WireGuard).
+http://:8080 {
+	import stamped_proxy api
+}
+http://:3100 {
+	import stamped_proxy logs
+}
+http://:9009 {
+	import stamped_proxy metrics
+}
+http://:4318 {
+	import stamped_proxy otel
 }
