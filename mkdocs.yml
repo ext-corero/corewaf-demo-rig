@@ -6,6 +6,8 @@ nav:
   - Home: README.md
   - Demo Kit: docs/demo-kit.md
   - Windows Host: docs/windows.md
+  - Test a branch in the rig: DEV-LOOP.md
+  - Rig as a cloud flavor (idea, not scheduled): docs/rig-as-cloud-flavor.md
 
 # docs_dir is the repo root, so everything not in the nav is excluded
 # explicitly — otherwise mkdocs ingests vendored and agent-facing files.
